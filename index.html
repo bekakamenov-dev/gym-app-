@@ -556,7 +556,9 @@ function themeSet(t){LS.set("zal_theme",t);themeApply()}
 themeApply();try{matchMedia("(prefers-color-scheme: dark)").addEventListener("change",themeApply)}catch(e){}
 const clone=o=>JSON.parse(JSON.stringify(o));
 function normWorkout(w){return {...w,exercises:(w.exercises||[]).map(e=>({x:e.x||idFor(e.n),n:e.n||exById(e.x).n,sets:(e.sets||[]).map(s=>({w:+s.w||0,r:+s.r||0,done:!!s.done}))}))}}
-function slotDef(slot){const ex=exById(slot.x);return {...ex,x:ex.id,s:slot.s,r:slot.r,rest:slot.rest??ex.rest,w0:slot.w0??ex.w0,note:slot.note||""}}
+// v25: свои правила прогрессии в слоте: inc — шаг прибавки, кг (0 = как обычно); freq — как часто: 1 или 2 (тренировок с этим весом) или "14d";
+// crit — когда верх диапазона считается взятым: "all" во всех подходах (как было), "first" в первом рабочем подходе (двойная прогрессия)
+function slotDef(slot){const ex=exById(slot.x);return {...ex,x:ex.id,s:slot.s,r:slot.r,rest:slot.rest??ex.rest,w0:slot.w0??ex.w0,note:slot.note||"",start:slot.start||null,wave:Array.isArray(slot.wave)&&slot.wave.length?slot.wave:null,waveInc:+slot.waveInc||2.5,inc:+slot.inc||0,freq:slot.freq??"14d",crit:slot.crit==="first"?"first":"all"}}
 /* миграция с версии 7: старые ключи gym.* копируются в zal_*, у упражнений появляется id.
    Старые ключи не удаляются (страховка), приложение их больше не меняет. */
 function migrate(){
@@ -870,9 +872,9 @@ const isBodyEq=eq=>eq==="bw"||eq==="body";
 /* ---------- история упражнения и прогрессия ---------- */
 // сессии упражнения, новые первыми: [{date, sets(только отмеченные), top}].
 // Если указана тренировка (A/B/C), берутся её сессии: жим в A тяжёлый, в C объёмный, веса у них разные.
-function sessionsFor(x,prog){
+function sessionsFor(x,prog,start){
   const all=[];
-  for(const w of S.workouts)for(const e of w.exercises||[])if(e.x===x){const d=e.sets.filter(s=>s.done);if(d.length){all.push({prog:w.prog,date:w.startedAt,sets:d,top:isAssist(x)?assistTop(d):Math.max(...d.map(s=>s.w))});break}}
+  for(const w of S.workouts)if(!start||w.startedAt>=start)for(const e of w.exercises||[])if(e.x===x){const d=e.sets.filter(s=>s.done);if(d.length){all.push({prog:w.prog,date:w.startedAt,sets:d,top:isAssist(x)?assistTop(d):Math.max(...d.map(s=>s.w))});break}}
   if(prog){const own=all.filter(s=>s.prog===prog);if(own.length)return own}
   return all;
 }
@@ -890,7 +892,9 @@ function startW(def){
    • 2 тренировки подряд не дотянул низ диапазона → −5%, округление вверх до шага (80 → 77,5);
    • 14 дней считаются от последнего изменения веса (первая тренировка с текущим весом). */
 function suggest(def){
-  const ses=sessionsFor(def.x,def.prog);
+  // start (v25): «начать с веса» — тренировки до этой даты на подсказку не влияют
+  const ses=sessionsFor(def.x,def.prog,def.start);
+  if(def.wave)return suggestWave(def,ses);
   if(!ses.length) return {w:startW(def),r:def.r[0],hint:"first",prev:null};
   const W=ses[0].top;
   let since=ses[0].date;for(const s of ses){if(same(s.top,W))since=s.date;else break}
@@ -905,24 +909,54 @@ function suggest(def){
     if(w>=W-1e-6)w=stepU(def.eq,W,-1,step);
     return {w:Math.max(0,w),r:def.r[0],hint:"down",prev:W};
   }
-  const allTop=topSets.length>=def.s&&topSets.every(s=>s.r>=def.r[1]);
-  if(allTop&&step>0){
-    const d=daysSince(since);
-    if(d>=PROG_DAYS){const w=stepU(def.eq,W,1,step);return {w,r:def.r[0],hint:"up",prev:W,inc:r2(w-W)}}
-    return {w:W,r:def.r[1],hint:"wait",left:PROG_DAYS-d,prev:W};
+  if(hitTop(def,ses[0],W,topSets)&&(step>0||def.inc>0)){
+    const g=progGate(def,ses,W,since);
+    if(g.ok){const w=stepBy(def,W,1);return {w,r:def.r[0],hint:"up",prev:W,inc:r2(w-W)}}
+    return {w:W,r:def.r[1],hint:"wait",left:g.left,leftU:g.u,prev:W};
   }
   return {w:W,r,hint:"",prev:W};
+}
+// верх диапазона взят: во всех подходах с рабочим весом или (crit "first") в первом рабочем подходе
+function hitTop(def,s0,W,topSets){
+  if(def.crit==="first"){const f=s0.sets.find(x=>same(x.w,W));return !!f&&f.r>=def.r[1]}
+  return topSets.length>=def.s&&topSets.every(s=>s.r>=def.r[1]);
+}
+/* «по неделям» (v25, линейная периодизация из таблицы Бексултана): wave = [{s,r,d}] — подходы, повторы, надбавка к базе, кг.
+   База = w0 (старт), после каждого пройденного круга +waveInc. Шаг засчитан, если в первом подходе сделано не меньше
+   запланированных повторов с весом не ниже плана; не сделал — шаг повторяется. История до start не учитывается. */
+function wavePos(def,ses){
+  let pos=0,cyc=0,miss=0;const W=def.wave;
+  for(const se of [...ses].reverse()){const t=W[pos],w=r2(def.w0+cyc*def.waveInc+(+t.d||0)),f=se.sets[0];
+    if(f&&f.w>=w-0.01&&f.r>=t.r){pos++;miss=0;if(pos>=W.length){pos=0;cyc++}}else miss++}
+  return {pos,cyc,miss};
+}
+function suggestWave(def,ses){
+  const {pos,cyc,miss}=wavePos(def,ses),t=def.wave[pos];
+  const w=isLb()?gridU(def.eq,def.w0+cyc*def.waveInc+(+t.d||0),def.step,"round"):r2(def.w0+cyc*def.waveInc+(+t.d||0));
+  return {w,r:t.r,s:t.s,hint:"wave",wk:pos+1,wn:def.wave.length,cyc:cyc+1,miss,prev:ses[0]?ses[0].top:null};
+}
+// можно ли прибавлять уже сейчас: раз в 14 дней (как было) или после N тренировок с этим весом
+function progGate(def,ses,W,since){
+  if(def.freq==="14d"||!def.freq){const d=daysSince(since);return {ok:d>=PROG_DAYS,left:PROG_DAYS-d,u:"d"}}
+  const n=Math.max(1,+def.freq||1);let k=0;for(const s of ses){if(same(s.top,W))k++;else break}
+  return {ok:k>=n,left:n-k,u:"w"};
+}
+// шаг на прибавку/убавку: свой шаг из слота, иначе как обычно (по снаряду)
+function stepBy(def,W,dir){
+  if(!(def.inc>0))return stepU(def.eq,W,dir,def.step);
+  if(isLb()){const st=Math.max(0.5,Math.round(toU(def.inc)*2)/2);return fromU(Math.max(0,toU(W)+dir*st))}
+  return r2(Math.max(0,W+dir*def.inc));
 }
 /* гравитрон (v24): вес — это помощь противовеса. «Прибавка» = меньше помощи на шаг, «откат» = больше помощи на шаг.
    В сессии рабочим считается подход с наименьшей помощью. */
 function assistTop(sets){return Math.min(...sets.map(s=>s.w))}
 function suggestAssist(def,ses,W,since,topSets,r,failed){
   const step=def.step||5;
-  if(ses.length>=2&&same(ses[1].top,W)&&failed(ses[0])&&failed(ses[1])){const w=stepU(def.eq,W,1,step);return {w,r:def.r[0],hint:"down",prev:W,inc:r2(w-W)}}
-  if(W>0&&topSets.length>=def.s&&topSets.every(s=>s.r>=def.r[1])){
-    const d=daysSince(since);
-    if(d>=PROG_DAYS){const w=stepU(def.eq,W,-1,step);return {w,r:def.r[0],hint:"up",prev:W,inc:r2(W-w)}}
-    return {w:W,r:def.r[1],hint:"wait",left:PROG_DAYS-d,prev:W};
+  if(ses.length>=2&&same(ses[1].top,W)&&failed(ses[0])&&failed(ses[1])){const w=stepBy({...def,step},W,1);return {w,r:def.r[0],hint:"down",prev:W,inc:r2(w-W)}}
+  if(W>0&&hitTop(def,ses[0],W,topSets)){
+    const g=progGate(def,ses,W,since);
+    if(g.ok){const w=stepBy({...def,step},W,-1);return {w,r:def.r[0],hint:"up",prev:W,inc:r2(W-w)}}
+    return {w:W,r:def.r[1],hint:"wait",left:g.left,leftU:g.u,prev:W};
   }
   return {w:W,r,hint:"",prev:W};
 }
@@ -1144,8 +1178,10 @@ async function loadWins(){
 /* ---------- старт / финиш ---------- */
 function buildEx(slot,prog){
   const d={...slotDef(slot),prog},sg=suggest(d);
-  return {x:d.x,n:d.n,s:d.s,r:d.r,rest:d.rest,step:d.step,eq:d.eq,note:d.note,hint:sg.hint,prev:sg.prev??null,left:sg.left??null,inc:sg.inc??null,
-    sets:Array.from({length:d.s},()=>({w:sg.w,r:sg.r,done:false}))};
+  const ns=sg.s||d.s;
+  return {x:d.x,n:d.n,s:ns,r:sg.s?[sg.r,sg.r]:d.r,rest:d.rest,step:d.step,eq:d.eq,note:d.note,hint:sg.hint,prev:sg.prev??null,left:sg.left??null,leftU:sg.leftU||"d",inc:sg.inc??null,
+    wk:sg.wk??null,wn:sg.wn??null,cyc:sg.cyc??null,miss:sg.miss||0,
+    sets:Array.from({length:ns},()=>({w:sg.w,r:sg.r,done:false}))};
 }
 function startWorkout(k){
   const p=day(k);if(!p)return;
@@ -1254,7 +1290,7 @@ function vToday(){
   ${weekCard()}
   ${goalCards()}
   ${cloudCard()}
-  <div class="muted num" style="text-align:center;font-size:11px"><span data-act="diag">версия 24 · ${C.user?cloudLabel():S.workouts.length?"данные только на телефоне":"данных пока нет"}</span>${S.diag?"<br>"+diag():""}</div>
+  <div class="muted num" style="text-align:center;font-size:11px"><span data-act="diag">версия 25 · ${C.user?cloudLabel():S.workouts.length?"данные только на телефоне":"данных пока нет"}</span>${S.diag?"<br>"+diag():""}</div>
   </div>`;
 }
 /* v18: главная «Сцена»: герой рядом со следующей тренировкой, под ним свет цвета её блина */
@@ -1449,14 +1485,15 @@ function lineChart(pts,opt={}){
 const ICON_PLAY='<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z"/></svg>';
 const ICON_SWAP='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h13l-3.5-3.5M20 16H7l3.5 3.5"/></svg>';
 function hintFor(e){
+  if(e.hint==="wave")return `<span class="hint ${e.miss?"down":"up"}">неделя ${e.wk}/${e.wn} · круг ${e.cyc}${e.miss?" · повтор":""}</span>`;
   if(e.eq==="assist"){
     if(e.hint==="up")return `<span class="hint up">↑ помощь −${fmtW(e.inc)} ${UN()}</span>`;
     if(e.hint==="down")return `<span class="hint down">↓ помощь +${fmtW(e.inc)} ${UN()}</span>`;
   }
   if(e.hint==="up")return `<span class="hint up">↑ +${fmtW(e.inc??e.step)} ${UN()}</span>`;
   if(e.hint==="down")return `<span class="hint down">↓ −5%, было ${fmtW(e.prev)}</span>`;
-  if(e.hint==="wait")return `<span class="hint">держим ${fmtW(e.prev)} ещё ${e.left} ${dn(e.left)}</span>`;
-  if(e.hint==="first")return isBodyEq(e.eq)?"":`<span class="hint">подбери вес</span>`;
+  if(e.hint==="wait")return `<span class="hint">держим ${fmtW(e.prev)} ещё ${e.left} ${e.leftU==="w"?"трен.":dn(e.left)}</span>`;
+  if(e.hint==="first")return isBodyEq(e.eq)?"":`<span class="hint">${e.sets&&+e.sets[0].w>0?"старт":"подбери вес"}</span>`;
   return e.prev!=null?`<span class="hint">прошлый ${fmtW(e.prev)}</span>`:"";
 }
 let clockTick=null;
@@ -1524,7 +1561,11 @@ function doSwap(i,x,mode){
 }
 
 /* ---------- программа: шаблоны и редактор (этап 3) ---------- */
-const slotLine=sl=>{const e=exById(sl.x);return `${sl.s} × ${reps(sl.r)} · отдых ${clock(sl.rest??e.rest)}`};
+const FREQ_TXT={1:"каждую трен.",2:"раз в 2 трен.","14d":"раз в 2 нед."};
+const progLine=sl=>{const p=[];if(+sl.inc>0)p.push("+"+fmtW(+sl.inc)+" "+UN());if(sl.freq&&sl.freq!=="14d")p.push(FREQ_TXT[sl.freq]);if(sl.crit==="first")p.push("по 1-му подходу");return p.join(", ")};
+const slotLine=sl=>{const e=exById(sl.x),pl=progLine(sl);
+  if(Array.isArray(sl.wave)&&sl.wave.length)return `по неделям: ${sl.wave.map(t=>t.s+"×"+fmtW(r2((sl.w0||0)+(+t.d||0)))+"×"+t.r).join(" → ")} · круг +${fmtW(+sl.waveInc||2.5)} ${UN()}`;
+  return `${sl.s} × ${reps(sl.r)} · отдых ${clock(sl.rest??e.rest)}${pl?" · ↑ "+pl:""}`};
 function vProgram(){
   if(S.editDay&&day(S.editDay))return vDay(day(S.editDay));
   S.editDay=null;
@@ -1585,7 +1626,8 @@ function addSlot(x){
 }
 function showSlotEdit(i){
   const d=editD(),sl=d&&d.ex[i];if(!sl)return;
-  S.slotDraft={i,s:sl.s,lo:sl.r[0],hi:sl.r[1],rest:sl.rest??exById(sl.x).rest};drawSlotEdit();
+  const e=exById(sl.x);
+  S.slotDraft={i,s:sl.s,lo:sl.r[0],hi:sl.r[1],rest:sl.rest??e.rest,w0:sl.w0??e.w0??0,inc:+sl.inc||0,freq:sl.freq??"14d",crit:sl.crit==="first"?"first":"all",start:sl.start||null,w00:sl.w0??e.w0??0};drawSlotEdit();
 }
 function drawSlotEdit(confirmDel=false){
   const d=editD(),q=S.slotDraft,sl=d.ex[q.i],e=exById(sl.x);
@@ -1594,10 +1636,24 @@ function drawSlotEdit(confirmDel=false){
   ${st("s",q.s,"Подходов")}
   <div class="grid2">${st("lo",q.lo,"Повторов от")}${st("hi",q.hi,"до")}</div>
   ${st("rest",clock(q.rest),"Отдых")}
+  ${sl.wave?`<div class="card stack" style="padding:12px"><h2 style="font-size:17px">Прогрессия по неделям</h2><div class="muted" style="font-size:14px">${esc(slotLine(sl))}</div><div class="muted" style="font-size:13px">Шаг засчитан, если в первом подходе сделал план. Не сделал — шаг повторяется. После последней недели круг начинается заново с прибавкой.</div></div>`:isBodyEq(e.eq)&&e.eq==="body"?"":`<div class="card stack" style="padding:12px">
+    <h2 style="font-size:17px">Прогрессия веса</h2>
+    ${st("w0",fmtW(q.w0)+" "+UN(),e.eq==="assist"?"Начать с помощи":"Начать с веса")}
+    <div class="field"><label>${e.eq==="assist"?"Шаг (на сколько меньше помощь)":"Прибавка за раз"}</label><div class="seg">${incOpts(e).map(([v,l])=>`<button type="button" data-act="sd-inc" data-v="${v}" aria-pressed="${same(+v,q.inc)}">${l}</button>`).join("")}</div></div>
+    <div class="field"><label>Как часто прибавлять</label><div class="seg">${[["1","Каждую трен."],["2","Раз в 2 трен."],["14d","Раз в 2 нед."]].map(([v,l])=>`<button type="button" data-act="sd-freq" data-v="${v}" aria-pressed="${String(q.freq)===v}">${l}</button>`).join("")}</div></div>
+    <div class="field"><label>Когда прибавлять</label><div class="seg">${[["all","Все подходы"],["first","Первый подход"]].map(([v,l])=>`<button type="button" data-act="sd-crit" data-v="${v}" aria-pressed="${q.crit===v}">${l}</button>`).join("")}</div></div>
+    ${q.start?`<div class="muted" style="font-size:13px">Отсчёт с ${fdateL(q.start)}: прошлые тренировки на подсказку веса не влияют.</div>`:""}
+    <div class="muted" style="font-size:13px">Вес растёт, когда ты сделал ${q.hi} повторов ${q.crit==="first"?"в первом рабочем подходе":"во всех подходах"}, и не чаще, чем ${q.freq==="14d"?"раз в 2 недели":q.freq==1?"раз в тренировку":"раз в 2 тренировки с этим весом"}. После прибавки повторы снова с ${q.lo}.</div>
+  </div>`}
   <a class="linkbtn" href="${esc(ytUrl(e))}" target="_blank" rel="noopener">▶ Как делать</a>
   <button class="btn primary full" data-act="sd-save">Сохранить</button>
   <div class="grid2"><button class="btn ghost" data-act="sd-swap">⇄ Заменить</button><button class="btn danger" data-act="sd-del">${confirmDel?"Точно убрать?":"Убрать"}</button></div>`);
   if(confirmDel)$('[data-act="sd-del"]').dataset.confirm="1";
+}
+// варианты шага прибавки (храним в кг; 0 = «Авто»: по снаряду, как было)
+function incOpts(e){
+  if(isLb())return [[0,"Авто"],[fromU(2.5),"2,5 lb"],[fromU(5),"5 lb"],[fromU(10),"10 lb"]];
+  return [[0,"Авто"],[1,"1 кг"],[2.5,"2,5 кг"],[5,"5 кг"]];
 }
 function showSlotSwap(){
   const d=editD(),q=S.slotDraft,sl=d.ex[q.i],e=exById(sl.x);
@@ -2025,7 +2081,7 @@ function programChanged(k){const t=tplDay(k),d=day(k);return !!(t&&d)&&JSON.stri
 function showPreview(k){
   const p=day(k);if(!p)return;
   sheet(`<div class="row"><span class="plate p${pc(k)}">${esc(k)}</span><div><div class="eyebrow">${esc(p.focus)}</div><h1 style="font-size:20px">${esc(p.title)}</h1></div></div>
-  <div class="exlog">${p.ex.map(slot=>{const def={...slotDef(slot),prog:k},sg=suggest(def);return `<div class="r"><span><a class="vlink" href="${esc(ytUrl(def))}" target="_blank" rel="noopener" aria-label="Как делать: ${esc(def.n)}">${ICON_PLAY}</a>${esc(def.n)}</span><span>${def.s}×${reps(def.r)}${isBodyEq(def.eq)&&!sg.w?"":" · "+fmtW(sg.w)+" "+UN()}${sg.hint==="up"?" ↑":sg.hint==="down"?" ↓":""}</span></div>`}).join("")}</div>
+  <div class="exlog">${p.ex.map(slot=>{const def={...slotDef(slot),prog:k},sg=suggest(def);return `<div class="r"><span><a class="vlink" href="${esc(ytUrl(def))}" target="_blank" rel="noopener" aria-label="Как делать: ${esc(def.n)}">${ICON_PLAY}</a>${esc(def.n)}</span><span>${sg.s||def.s}×${sg.s?sg.r:reps(def.r)}${isBodyEq(def.eq)&&!sg.w?"":" · "+fmtW(sg.w)+" "+UN()}${sg.hint==="up"?" ↑":sg.hint==="down"?" ↓":""}</span></div>`}).join("")}</div>
   ${programChanged(k)?`<button class="linkbtn" data-act="prog-reset" data-k="${k}">Вернуть упражнения как в исходной программе</button>`:""}
   <button class="linkbtn" data-act="edit-day" data-k="${esc(k)}">Изменить упражнения</button>
   ${S.active?`<div class="muted" style="font-size:13px">Сначала заверши текущую тренировку.</div>`:`<button class="btn plate${pc(k)} full" data-act="start" data-k="${esc(k)}">Начать: ${esc(p.title)}</button>`}`);
@@ -2061,8 +2117,18 @@ document.addEventListener("click",async ev=>{
     case "sl-add":showAddGroup();break;
     case "sl-group":showAddEx(t.dataset.g);break;
     case "sl-pick":addSlot(t.dataset.x);break;
-    case "sd":{const f=t.dataset.f,dd=+t.dataset.d;if(f==="s")q.s=Math.max(1,Math.min(10,q.s+dd));if(f==="lo"){q.lo=Math.max(1,Math.min(50,q.lo+dd));if(q.hi<q.lo)q.hi=q.lo}if(f==="hi"){q.hi=Math.max(1,Math.min(50,q.hi+dd));if(q.lo>q.hi)q.lo=q.hi}if(f==="rest")q.rest=Math.max(15,Math.min(600,q.rest+dd*15));drawSlotEdit();break}
-    case "sd-save":{const sl=D&&D.ex[q.i];if(sl){Object.assign(sl,{s:q.s,r:[q.lo,q.hi],rest:q.rest});saveProgram()}closeSheet();render();break}
+    case "sd":{const f=t.dataset.f,dd=+t.dataset.d;if(f==="s")q.s=Math.max(1,Math.min(10,q.s+dd));if(f==="lo"){q.lo=Math.max(1,Math.min(50,q.lo+dd));if(q.hi<q.lo)q.hi=q.lo}if(f==="hi"){q.hi=Math.max(1,Math.min(50,q.hi+dd));if(q.lo>q.hi)q.lo=q.hi}if(f==="rest")q.rest=Math.max(15,Math.min(600,q.rest+dd*15));
+      if(f==="w0"){const e=exById(D.ex[q.i].x);q.w0=q.inc>0?r2(Math.max(0,q.w0+dd*q.inc)):stepU(e.eq,+q.w0||0,dd,e.step??STEP[e.eq]??2.5)}drawSlotEdit();break}
+    case "sd-inc":q.inc=+t.dataset.v||0;drawSlotEdit();break;
+    case "sd-freq":q.freq=t.dataset.v==="14d"?"14d":+t.dataset.v;drawSlotEdit();break;
+    case "sd-crit":q.crit=t.dataset.v==="first"?"first":"all";drawSlotEdit();break;
+    case "sd-save":{const sl=D&&D.ex[q.i];if(sl){Object.assign(sl,{s:q.s,r:[q.lo,q.hi],rest:q.rest});
+      // изменил «начать с веса» → считаем с сегодняшнего дня, история до этого не мешает
+      if(q.w0!=null){sl.w0=r2(+q.w0||0);if(!same(sl.w0,+q.w00||0))sl.start=new Date().toISOString()}
+      if(q.inc>0)sl.inc=q.inc;else delete sl.inc;
+      if(q.freq&&q.freq!=="14d")sl.freq=q.freq;else delete sl.freq;
+      if(q.crit==="first")sl.crit="first";else delete sl.crit;
+      saveProgram()}closeSheet();render();break}
     case "sd-del":if(t.dataset.confirm){D.ex.splice(q.i,1);saveProgram();closeSheet();render();toast("Убрано из тренировки")}else drawSlotEdit(true);break;
     case "sd-swap":showSlotSwap();break;
     case "sd-swap-pick":{const sl=D&&D.ex[q.i];if(sl){D.ex[q.i]={x:t.dataset.x,s:sl.s,r:sl.r,rest:exById(t.dataset.x).rest};saveProgram()}closeSheet();render();toast("Заменено");break}
