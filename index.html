@@ -558,7 +558,7 @@ const clone=o=>JSON.parse(JSON.stringify(o));
 function normWorkout(w){return {...w,exercises:(w.exercises||[]).map(e=>({x:e.x||idFor(e.n),n:e.n||exById(e.x).n,sets:(e.sets||[]).map(s=>({w:+s.w||0,r:+s.r||0,done:!!s.done}))}))}}
 // v25: свои правила прогрессии в слоте: inc — шаг прибавки, кг (0 = как обычно); freq — как часто: 1 или 2 (тренировок с этим весом) или "14d";
 // crit — когда верх диапазона считается взятым: "all" во всех подходах (как было), "first" в первом рабочем подходе (двойная прогрессия)
-function slotDef(slot){const ex=exById(slot.x);return {...ex,x:ex.id,s:slot.s,r:slot.r,rest:slot.rest??ex.rest,w0:slot.w0??ex.w0,note:slot.note||"",inc:+slot.inc||0,freq:slot.freq??"14d",crit:slot.crit==="first"?"first":"all"}}
+function slotDef(slot){const ex=exById(slot.x);return {...ex,x:ex.id,s:slot.s,r:slot.r,rest:slot.rest??ex.rest,w0:slot.w0??ex.w0,note:slot.note||"",start:slot.start||null,inc:+slot.inc||0,freq:slot.freq??"14d",crit:slot.crit==="first"?"first":"all"}}
 /* миграция с версии 7: старые ключи gym.* копируются в zal_*, у упражнений появляется id.
    Старые ключи не удаляются (страховка), приложение их больше не меняет. */
 function migrate(){
@@ -872,9 +872,9 @@ const isBodyEq=eq=>eq==="bw"||eq==="body";
 /* ---------- история упражнения и прогрессия ---------- */
 // сессии упражнения, новые первыми: [{date, sets(только отмеченные), top}].
 // Если указана тренировка (A/B/C), берутся её сессии: жим в A тяжёлый, в C объёмный, веса у них разные.
-function sessionsFor(x,prog){
+function sessionsFor(x,prog,start){
   const all=[];
-  for(const w of S.workouts)for(const e of w.exercises||[])if(e.x===x){const d=e.sets.filter(s=>s.done);if(d.length){all.push({prog:w.prog,date:w.startedAt,sets:d,top:isAssist(x)?assistTop(d):Math.max(...d.map(s=>s.w))});break}}
+  for(const w of S.workouts)if(!start||w.startedAt>=start)for(const e of w.exercises||[])if(e.x===x){const d=e.sets.filter(s=>s.done);if(d.length){all.push({prog:w.prog,date:w.startedAt,sets:d,top:isAssist(x)?assistTop(d):Math.max(...d.map(s=>s.w))});break}}
   if(prog){const own=all.filter(s=>s.prog===prog);if(own.length)return own}
   return all;
 }
@@ -892,7 +892,8 @@ function startW(def){
    • 2 тренировки подряд не дотянул низ диапазона → −5%, округление вверх до шага (80 → 77,5);
    • 14 дней считаются от последнего изменения веса (первая тренировка с текущим весом). */
 function suggest(def){
-  const ses=sessionsFor(def.x,def.prog);
+  // start (v25): «начать с веса» — тренировки до этой даты на подсказку не влияют
+  const ses=sessionsFor(def.x,def.prog,def.start);
   if(!ses.length) return {w:startW(def),r:def.r[0],hint:"first",prev:null};
   const W=ses[0].top;
   let since=ses[0].date;for(const s of ses){if(same(s.top,W))since=s.date;else break}
@@ -1606,7 +1607,7 @@ function addSlot(x){
 function showSlotEdit(i){
   const d=editD(),sl=d&&d.ex[i];if(!sl)return;
   const e=exById(sl.x);
-  S.slotDraft={i,s:sl.s,lo:sl.r[0],hi:sl.r[1],rest:sl.rest??e.rest,w0:sl.w0??e.w0??0,inc:+sl.inc||0,freq:sl.freq??"14d",crit:sl.crit==="first"?"first":"all"};drawSlotEdit();
+  S.slotDraft={i,s:sl.s,lo:sl.r[0],hi:sl.r[1],rest:sl.rest??e.rest,w0:sl.w0??e.w0??0,inc:+sl.inc||0,freq:sl.freq??"14d",crit:sl.crit==="first"?"first":"all",start:sl.start||null,w00:sl.w0??e.w0??0};drawSlotEdit();
 }
 function drawSlotEdit(confirmDel=false){
   const d=editD(),q=S.slotDraft,sl=d.ex[q.i],e=exById(sl.x);
@@ -1617,10 +1618,11 @@ function drawSlotEdit(confirmDel=false){
   ${st("rest",clock(q.rest),"Отдых")}
   ${isBodyEq(e.eq)&&e.eq==="body"?"":`<div class="card stack" style="padding:12px">
     <h2 style="font-size:17px">Прогрессия веса</h2>
-    ${st("w0",fmtW(q.w0)+" "+UN(),e.eq==="assist"?"Помощь для первого раза":"Вес для первого раза (пока нет истории)")}
+    ${st("w0",fmtW(q.w0)+" "+UN(),e.eq==="assist"?"Начать с помощи":"Начать с веса")}
     <div class="field"><label>${e.eq==="assist"?"Шаг (на сколько меньше помощь)":"Прибавка за раз"}</label><div class="seg">${incOpts(e).map(([v,l])=>`<button type="button" data-act="sd-inc" data-v="${v}" aria-pressed="${same(+v,q.inc)}">${l}</button>`).join("")}</div></div>
     <div class="field"><label>Как часто прибавлять</label><div class="seg">${[["1","Каждую трен."],["2","Раз в 2 трен."],["14d","Раз в 2 нед."]].map(([v,l])=>`<button type="button" data-act="sd-freq" data-v="${v}" aria-pressed="${String(q.freq)===v}">${l}</button>`).join("")}</div></div>
     <div class="field"><label>Когда прибавлять</label><div class="seg">${[["all","Все подходы"],["first","Первый подход"]].map(([v,l])=>`<button type="button" data-act="sd-crit" data-v="${v}" aria-pressed="${q.crit===v}">${l}</button>`).join("")}</div></div>
+    ${q.start?`<div class="muted" style="font-size:13px">Отсчёт с ${fdateL(q.start)}: прошлые тренировки на подсказку веса не влияют.</div>`:""}
     <div class="muted" style="font-size:13px">Вес растёт, когда ты сделал ${q.hi} повторов ${q.crit==="first"?"в первом рабочем подходе":"во всех подходах"}, и не чаще, чем ${q.freq==="14d"?"раз в 2 недели":q.freq==1?"раз в тренировку":"раз в 2 тренировки с этим весом"}. После прибавки повторы снова с ${q.lo}.</div>
   </div>`}
   <a class="linkbtn" href="${esc(ytUrl(e))}" target="_blank" rel="noopener">▶ Как делать</a>
@@ -2101,7 +2103,8 @@ document.addEventListener("click",async ev=>{
     case "sd-freq":q.freq=t.dataset.v==="14d"?"14d":+t.dataset.v;drawSlotEdit();break;
     case "sd-crit":q.crit=t.dataset.v==="first"?"first":"all";drawSlotEdit();break;
     case "sd-save":{const sl=D&&D.ex[q.i];if(sl){Object.assign(sl,{s:q.s,r:[q.lo,q.hi],rest:q.rest});
-      if(q.w0!=null)sl.w0=r2(+q.w0||0);
+      // изменил «начать с веса» → считаем с сегодняшнего дня, история до этого не мешает
+      if(q.w0!=null){sl.w0=r2(+q.w0||0);if(!same(sl.w0,+q.w00||0))sl.start=new Date().toISOString()}
       if(q.inc>0)sl.inc=q.inc;else delete sl.inc;
       if(q.freq&&q.freq!=="14d")sl.freq=q.freq;else delete sl.freq;
       if(q.crit==="first")sl.crit="first";else delete sl.crit;
