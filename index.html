@@ -94,7 +94,7 @@ h2{font-family:var(--f-body);font-weight:700;font-size:17px}
 
 
 .goal{display:flex;flex-direction:column;gap:8px}
-.goal .row .num{font-size:26px}
+.goal .row .num{font-size:26px;white-space:nowrap}
 /* прогресс к цели как гриф с насечкой */
 .bar{height:12px;border-radius:3px;background:repeating-linear-gradient(90deg,transparent 0 3px,rgba(0,0,0,.12) 3px 4px),var(--surface-2);overflow:hidden}
 .bar i{display:block;height:100%;background:var(--plate-a);border-radius:3px}
@@ -114,7 +114,7 @@ h2{font-family:var(--f-body);font-weight:700;font-size:17px}
 .item:first-child{border-top:0}
 .item .grow{flex:1;min-width:0}
 .item .t{font-weight:700}
-.item .s{font-size:14px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.item .s{font-size:14px;color:var(--muted);line-height:1.35}
 .item > .num{font-size:20px}
 .chev{color:var(--faint);font-size:22px}
 
@@ -177,6 +177,7 @@ h2{font-family:var(--f-body);font-weight:700;font-size:17px}
 .exlog .r{display:flex;justify-content:space-between;gap:12px;font-size:15px;border-top:1px solid var(--line);padding-top:7px}
 .exlog .r:first-child{border-top:0}
 .exlog .r span:last-child{font-family:var(--f-num);font-weight:700;font-size:17px;color:var(--muted);text-align:right}
+.exlog .r .nw{white-space:nowrap}
 .pr{color:var(--plate-a);font-weight:800}
 
 /* формы */
@@ -184,7 +185,8 @@ h2{font-family:var(--f-body);font-weight:700;font-size:17px}
 .field label{font-size:13px;color:var(--muted);font-weight:600}
 .inp{height:50px;border-radius:10px;border:1.5px solid var(--line);background:var(--surface);padding:0 14px;font-size:18px;width:100%;min-width:0}
 .inp.num{font-size:20px}
-.bwform{display:grid;grid-template-columns:1fr 1fr auto;gap:10px;align-items:end}
+.bwform{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:10px;align-items:end}
+.bwform .btn{grid-column:1/-1}
 select.inp{appearance:none;font-weight:600;background-image:linear-gradient(45deg,transparent 50%,var(--muted) 50%),linear-gradient(135deg,var(--muted) 50%,transparent 50%);background-position:calc(100% - 20px) 22px,calc(100% - 15px) 22px;background-size:5px 5px;background-repeat:no-repeat;padding-right:36px}
 
 .chart{width:100%;height:auto;display:block}
@@ -611,7 +613,9 @@ const SB_URL="https://qohiiyihgunufvephgsk.supabase.co";
 const SB_KEY="sb_publishable_B8iiLocA9IcAwzibcNEjiQ_vjUZvAyG";
 const sb=(window.supabase&&window.supabase.createClient)?window.supabase.createClient(SB_URL,SB_KEY,{auth:{flowType:"pkce",detectSessionInUrl:true,persistSession:true,autoRefreshToken:true,storageKey:"zal_sb_auth"}}):null;
 const C={user:null,allowed:null,admin:false,state:sb?"out":"nolib",busy:false,family:null,pulled:false,meta:{},lastSync:LS.get("zal_lastSync",null)};
-function enqueue(op){const q=LS.get("zal_queue",[]);const key=op.k+":"+(op.id||"");if(!q.some(o=>o.k+":"+(o.id||"")===key))q.push(op);LS.set("zal_queue",q);scheduleSync()}
+function enqueue(op){const q=LS.get("zal_queue",[]);const key=op.k+":"+(op.id||"");const n=uid(),old=q.find(o=>o.k+":"+(o.id||"")===key);
+  // n — метка правки: если изменили ещё раз, пока прошлая версия отправлялась, запись останется в очереди (v26)
+  if(old)old.n=n;else q.push({...op,n});LS.set("zal_queue",q);scheduleSync()}
 let syncTimer=null;function scheduleSync(ms=1500){clearTimeout(syncTimer);syncTimer=setTimeout(syncNow,ms)}
 function cloudLabel(){return {nolib:"облако недоступно",out:"вход не выполнен",denied:"почты нет в списке",offline:"нет сети, сохранится позже",sync:"синхронизация…",ok:"сохранено в облаке",err:"ошибка облака, повторю позже"}[C.state]||""}
 async function flushQueue(uid){
@@ -626,7 +630,7 @@ async function flushQueue(uid){
     else if(op.k==="pr"){res=await sb.from("profiles").upsert({user_id:uid,email:(C.user.email||"").toLowerCase(),data:S.prof,updated_at:new Date().toISOString()});}
     else res={};
     if(res.error)throw res.error;
-    q=LS.get("zal_queue",[]).filter(o=>!(o.k===op.k&&(o.id||"")===(op.id||"")));LS.set("zal_queue",q);
+    q=LS.get("zal_queue",[]).filter(o=>!(o.k===op.k&&(o.id||"")===(op.id||"")&&o.n===op.n));LS.set("zal_queue",q);
   }
 }
 async function pullOwn(uid){
@@ -637,6 +641,7 @@ async function pullOwn(uid){
     sb.from("programs").select("data").eq("user_id",uid).maybeSingle(),
     sb.from("profiles").select("data").eq("user_id",uid).maybeSingle()]);
   if(w.error||b.error||p.error||pr.error)throw (w.error||b.error||p.error||pr.error);
+  for(const o of LS.get("zal_queue",[]))pending.add(o.k+":"+(o.id||"")); // изменённое, пока шла загрузка, облаком не затираем
   const W=new Map(S.workouts.map(x=>[x.id,x]));
   for(const r of w.data){if(pending.has("w:"+r.id))continue;if(r.deleted)W.delete(r.id);else if(r.data&&r.data.startedAt)W.set(r.id,normWorkout(r.data))}
   S.workouts=[...W.values()].sort((a,b)=>b.startedAt.localeCompare(a.startedAt));
@@ -648,6 +653,9 @@ async function pullOwn(uid){
   if(pr.data&&pr.data.data&&Object.keys(pr.data.data).length&&!pending.has("pr:"))S.prof=pr.data.data;
   LS.set("zal_workouts",S.workouts);LS.set("zal_body",S.body);LS.set("zal_program",S.program);LS.set("zal_profile",S.prof);
   C.pulled=true;
+  // часовой пояс телефона: пуши приходят по местному времени (Малика живёт не в Казахстане) (v26)
+  let tz="";try{tz=Intl.DateTimeFormat().resolvedOptions().timeZone||""}catch(e){}
+  if(tz&&S.prof.onboarded&&S.prof.tz!==tz){S.prof.tz=tz;saveProfile()}
 }
 /* Данные на телефоне привязываются к первому вошедшему аккаунту (zal_owner): так история Бексултана
    уходит в его профиль. Если на этом телефоне войдёт другой человек, данные прежнего владельца
@@ -673,7 +681,9 @@ async function syncNow(){
     await loadWins().catch(()=>{});
     C.state="ok";C.lastSync=new Date().toISOString();LS.set("zal_lastSync",C.lastSync);
   }catch(e){C.state=navigator.onLine?"err":"offline";scheduleSync(30000)}
-  C.busy=false;if(!$("#modal").innerHTML&&!(S.active&&S.layerOpen)&&!S.onb)render();
+  C.busy=false;
+  const f=document.activeElement,typing=f&&/^(INPUT|SELECT|TEXTAREA)$/.test(f.tagName); // не стираем то, что человек сейчас вводит
+  if(!typing&&!$("#modal").innerHTML&&!(S.active&&S.layerOpen)&&!S.onb)render();
 }
 async function onSession(session){
   C.user=session?session.user:null;
@@ -875,7 +885,8 @@ const isBodyEq=eq=>eq==="bw"||eq==="body";
 function sessionsFor(x,prog,start){
   const all=[];
   for(const w of S.workouts)if(!start||w.startedAt>=start)for(const e of w.exercises||[])if(e.x===x){const d=e.sets.filter(s=>s.done);if(d.length){all.push({prog:w.prog,date:w.startedAt,sets:d,top:isAssist(x)?assistTop(d):Math.max(...d.map(s=>s.w))});break}}
-  if(prog){const own=all.filter(s=>s.prog===prog);if(own.length)return own}
+  // задан свой старт → только история этого дня: лёгкий присед в среду не берёт вес тяжёлого из понедельника (v26)
+  if(prog){const own=all.filter(s=>s.prog===prog);if(own.length||start)return own}
   return all;
 }
 function lastSession(x){return sessionsFor(x)[0]||null}
@@ -923,17 +934,20 @@ function hitTop(def,s0,W,topSets){
 }
 /* «по неделям» (v25, линейная периодизация из таблицы Бексултана): wave = [{s,r,d}] — подходы, повторы, надбавка к базе, кг.
    База = w0 (старт), после каждого пройденного круга +waveInc. Шаг засчитан, если в первом подходе сделано не меньше
-   запланированных повторов с весом не ниже плана; не сделал — шаг повторяется. История до start не учитывается. */
+   запланированных повторов с весом не ниже плана; не сделал — шаг повторяется. Два промаха подряд → база −5% от веса шага
+   (как у обычной прогрессии), дальше тот же план от новой базы (v26). История до start не учитывается. */
+const waveW=(def,pos,cyc,off)=>r2(def.w0+cyc*def.waveInc+(+def.wave[pos].d||0)+off);
 function wavePos(def,ses){
-  let pos=0,cyc=0,miss=0;const W=def.wave;
-  for(const se of [...ses].reverse()){const t=W[pos],w=r2(def.w0+cyc*def.waveInc+(+t.d||0)),f=se.sets[0];
-    if(f&&f.w>=w-0.01&&f.r>=t.r){pos++;miss=0;if(pos>=W.length){pos=0;cyc++}}else miss++}
-  return {pos,cyc,miss};
+  let pos=0,cyc=0,miss=0,off=0,down=null;const W=def.wave;
+  for(const se of [...ses].reverse()){const t=W[pos],w=waveW(def,pos,cyc,off),f=se.sets.find(x=>x.w>=w-0.01);down=null; // разминка легче плана не мешает
+    if(f&&f.r>=t.r){pos++;miss=0;if(pos>=W.length){pos=0;cyc++}}
+    else if(++miss>=2){let n=Math.ceil(w*0.95/2.5-1e-9)*2.5;if(n>w-1e-6)n=w-2.5;n=Math.max(0,n);off=r2(off+n-w);miss=0;down=w}}
+  return {pos,cyc,miss,off,down};
 }
 function suggestWave(def,ses){
-  const {pos,cyc,miss}=wavePos(def,ses),t=def.wave[pos];
-  const w=isLb()?gridU(def.eq,def.w0+cyc*def.waveInc+(+t.d||0),def.step,"round"):r2(def.w0+cyc*def.waveInc+(+t.d||0));
-  return {w,r:t.r,s:t.s,hint:"wave",wk:pos+1,wn:def.wave.length,cyc:cyc+1,miss,prev:ses[0]?ses[0].top:null};
+  const {pos,cyc,miss,off,down}=wavePos(def,ses),t=def.wave[pos],w0=waveW(def,pos,cyc,off);
+  const w=isLb()?gridU(def.eq,w0,def.step,"round"):w0;
+  return {w,r:t.r,s:t.s,hint:down!=null?"down":"wave",wk:pos+1,wn:def.wave.length,cyc:cyc+1,miss,prev:down??(ses[0]?ses[0].top:null)};
 }
 // можно ли прибавлять уже сейчас: раз в 14 дней (как было) или после N тренировок с этим весом
 function progGate(def,ses,W,since){
@@ -1093,6 +1107,7 @@ function workMin(w){
   // забыл нажать «Завершить»: оцениваем по подходам, ~3 минуты на подход с отдыхом
   const sets=(w.exercises||[]).reduce((a,e)=>a+e.sets.filter(s=>s.done).length,0);return Math.min(180,sets*3);
 }
+const wDur=w=>fdur(workMin(w)*60000);
 function kcal(w){const met=isGroup(w)?(MET[w.kind]||5):5;return Math.round(met*bodyKgAt(w.startedAt)*workMin(w)/60/10)*10}
 /* мотивационные фразы: одна на тренировку (по её id, чтобы в окне и на картинке была одна и та же) */
 /* поздравления после тренировки (v20): с юмором, отдельно для мужчин и женщин.
@@ -1157,7 +1172,7 @@ const titleFor=id=>hashPick(TITLES[sexKey()],id,"t");
 function phraseFor(id,o={}){const k=sexKey();
   if(o.lvUp)return hashPick(LVL_LINES[k],id);if(o.pr)return hashPick(PR_LINES[k],id);if(o.grp)return hashPick(GRP_LINES[k],id);
   return hashPick(PHRASES[k],id)}
-const fmtInt=n=>String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g," ");
+const fmtInt=n=>String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g,"\u00a0");
 const nedel=n=>{const a=n%10,b=n%100;return a===1&&b!==11?"неделя":a>=2&&a<=4&&(b<10||b>=20)?"недели":"недель"};
 // счёт тренировок по месяцам: {"2026-11":{user_id:N}}; before — только раньше этой даты (ISO)
 function monthCounts(rows,before){const by={};for(const r of rows){const d=new Date(r.started_at);if(before&&d>=new Date(before))continue;const m=d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0");(by[m]=by[m]||{})[r.user_id]=(by[m][r.user_id]||0)+1}return by}
@@ -1290,7 +1305,7 @@ function vToday(){
   ${weekCard()}
   ${goalCards()}
   ${cloudCard()}
-  <div class="muted num" style="text-align:center;font-size:11px"><span data-act="diag">версия 25 · ${C.user?cloudLabel():S.workouts.length?"данные только на телефоне":"данных пока нет"}</span>${S.diag?"<br>"+diag():""}</div>
+  <div class="muted num" style="text-align:center;font-size:11px"><span data-act="diag">версия 26 · ${C.user?cloudLabel():S.workouts.length?"данные только на телефоне":"данных пока нет"}</span>${S.diag?"<br>"+diag():""}</div>
   </div>`;
 }
 /* v18: главная «Сцена»: герой рядом со следующей тренировкой, под ним свет цвета её блина */
@@ -1346,7 +1361,7 @@ function goalCards(){
     <div class="weekdots">${Array.from({length:g.perWeek},(_,i)=>`<i class="${i<c?"on":""}"></i>`).join("")}</div>
     <div class="muted" style="font-size:13px">${c>=g.perWeek?"Неделя засчитана. Так держать!":"Осталось "+(g.perWeek-c)+". Групповые занятия тоже считаются."}</div></div>`)}
   if(g.record&&g.record.x&&g.record.kg){const bb=bestE1rm(g.record.x),kg=+g.record.kg,pct=bb?Math.min(100,bb.v/kg*100):0;
-    out.push(`<div class="card goal"><div class="row between"><h2>Цель: ${esc(exName(g.record.x))} ${fmtW(kg)} ${UN()}</h2><span class="num">${bb?fmtW(bb.v):"—"} ${UN()}</span></div>
+    out.push(`<div class="card goal"><div class="row between"><h2>Цель: ${esc(exName(g.record.x))} ${fmtW(kg)} ${UN()}</h2><span class="num">${bb?fmtKg(Math.round(toU(bb.v)*2)/2):"—"} ${UN()}</span></div>
     <div class="bar"><i style="width:${pct}%"></i></div>
     <div class="ticks num"><span>0</span><span>${fmtW(kg/2)}</span><span>${fmtW(kg)} ${UN()}</span></div>
     <div class="muted" style="font-size:13px">${bb?`Расчётный максимум на 1 раз по лучшему подходу ${fmtW(bb.w)}×${bb.r} (${fdate(bb.date)}). ${bb.v>=kg?"Цель достигнута!":"До цели "+fmtW(Math.max(0,kg-bb.v))+" "+UN()+"."}`:"Появится после первой тренировки с этим упражнением."}</div></div>`)}
@@ -1377,7 +1392,7 @@ function vHistory(seg=""){
     <div class="eyebrow" style="margin-top:6px">${m}</div>
     <div class="list">${ws.map(w=>{const sets=(w.exercises||[]).reduce((a,e)=>a+e.sets.filter(s=>s.done).length,0);return `
       <button class="item" data-act="hist" data-id="${esc(w.id)}">${wPlate(w,"sm")}
-        <span class="grow"><span class="t">${fdateL(w.startedAt)}</span><br><span class="s">${isGroup(w)?esc(w.kind||"Групповое")+" · "+(w.min||0)+" мин":esc(wTitle(w))+" · "+(w.finishedAt?fdur(new Date(w.finishedAt)-new Date(w.startedAt)):"")+" · "+sets+" подх. · "+fmtInt(toU(tonnage(w)))+" "+UN()}</span></span>
+        <span class="grow"><span class="t">${fdateL(w.startedAt)}</span><br><span class="s">${isGroup(w)?esc(w.kind||"Групповое")+" · "+(w.min||0)+" мин":esc(wTitle(w))+" · "+(w.finishedAt?wDur(w):"")+" · "+sets+" подх. · "+fmtInt(toU(tonnage(w)))+" "+UN()}</span></span>
         <span class="chev">›</span></button>`}).join("")}</div>`).join("")}</div>`;
 }
 const wTitle=w=>isGroup(w)?(w.kind||"Групповое занятие"):(w.title||day(w.prog)?.title||"Тренировка "+(w.prog||""));
@@ -1494,7 +1509,7 @@ function hintFor(e){
   if(e.hint==="down")return `<span class="hint down">↓ −5%, было ${fmtW(e.prev)}</span>`;
   if(e.hint==="wait")return `<span class="hint">держим ${fmtW(e.prev)} ещё ${e.left} ${e.leftU==="w"?"трен.":dn(e.left)}</span>`;
   if(e.hint==="first")return isBodyEq(e.eq)?"":`<span class="hint">${e.sets&&+e.sets[0].w>0?"старт":"подбери вес"}</span>`;
-  return e.prev!=null?`<span class="hint">прошлый ${fmtW(e.prev)}</span>`:"";
+  return e.prev!=null&&!(isBodyEq(e.eq)&&!e.prev)?`<span class="hint">прошлый ${fmtW(e.prev)}</span>`:"";
 }
 let clockTick=null;
 function renderLayer(){
@@ -1574,7 +1589,7 @@ function vProgram(){
   ${S.program.days.map(d=>`<div class="card stack" style="gap:10px">
     <div class="row"><span class="plate p${pc(d.k)}">${esc(d.k)}</span><div class="grow" style="flex:1;min-width:0"><h2>${esc(d.title)}</h2><div class="muted" style="font-size:14px">${esc(d.focus||"")}${d.focus?" · ":""}${d.ex.length} упр.</div></div>
       <button class="btn ghost sm" data-act="edit-day" data-k="${esc(d.k)}">Изменить</button></div>
-    ${d.ex.length?`<div class="exlog">${d.ex.map(sl=>`<div class="r"><span>${esc(exById(sl.x).n)}</span><span>${sl.s}×${reps(sl.r)}</span></div>`).join("")}</div>`:`<div class="muted" style="font-size:14px">Упражнений пока нет.</div>`}
+    ${d.ex.length?`<div class="exlog">${d.ex.map(sl=>`<div class="r"><span>${esc(exById(sl.x).n)}</span><span class="nw">${Array.isArray(sl.wave)&&sl.wave.length?"по неделям":sl.s+"×"+reps(sl.r)}</span></div>`).join("")}</div>`:`<div class="muted" style="font-size:14px">Упражнений пока нет.</div>`}
   </div>`).join("")}
   <div class="grid2"><button class="btn primary" data-act="day-add">＋ Тренировка</button><button class="btn ghost" data-act="tpl-open">Сменить шаблон</button></div>
   <div class="muted" style="font-size:13px">Тренировки идут по кругу в этом порядке. История и веса при правках не теряются: у каждого упражнения своя история.</div>
@@ -1636,7 +1651,7 @@ function drawSlotEdit(confirmDel=false){
   ${st("s",q.s,"Подходов")}
   <div class="grid2">${st("lo",q.lo,"Повторов от")}${st("hi",q.hi,"до")}</div>
   ${st("rest",clock(q.rest),"Отдых")}
-  ${sl.wave?`<div class="card stack" style="padding:12px"><h2 style="font-size:17px">Прогрессия по неделям</h2><div class="muted" style="font-size:14px">${esc(slotLine(sl))}</div><div class="muted" style="font-size:13px">Шаг засчитан, если в первом подходе сделал план. Не сделал — шаг повторяется. После последней недели круг начинается заново с прибавкой.</div></div>`:isBodyEq(e.eq)&&e.eq==="body"?"":`<div class="card stack" style="padding:12px">
+  ${sl.wave?`<div class="card stack" style="padding:12px"><h2 style="font-size:17px">Прогрессия по неделям</h2><div class="muted" style="font-size:14px">${esc(slotLine(sl))}</div><div class="muted" style="font-size:13px">Шаг засчитан, если в первом подходе сделал план. Не сделал — шаг повторяется, два раза подряд — вес −5%. После последней недели круг начинается заново с прибавкой.</div></div>`:isBodyEq(e.eq)&&e.eq==="body"?"":`<div class="card stack" style="padding:12px">
     <h2 style="font-size:17px">Прогрессия веса</h2>
     ${st("w0",fmtW(q.w0)+" "+UN(),e.eq==="assist"?"Начать с помощи":"Начать с веса")}
     <div class="field"><label>${e.eq==="assist"?"Шаг (на сколько меньше помощь)":"Прибавка за раз"}</label><div class="seg">${incOpts(e).map(([v,l])=>`<button type="button" data-act="sd-inc" data-v="${v}" aria-pressed="${same(+v,q.inc)}">${l}</button>`).join("")}</div></div>
@@ -1792,7 +1807,7 @@ function finishOnboard(){
   const d=S.onb.d,num=v=>{const x=parseFloat(String(v).replace(",","."));return isNaN(x)?null:x};
   const bw0=num(d.bw),gw0=num(d.goalW),bw=bw0==null?null:r2(fromU(bw0)),gw=gw0==null?null:r2(fromU(gw0));
   const g={...goals(),perWeek:d.per};if(gw&&gw>=30&&gw<=250)g.weight=gw;else delete g.weight;
-  S.prof={...S.prof,name:d.name.trim(),nick:(d.nick||d.name).trim(),sex:d.sex,prio:d.prio,goals:g,remind:{days:d.days,time:d.time||"19:00"},tz:"Asia/Almaty",onboarded:new Date().toISOString()};
+  S.prof={...S.prof,name:d.name.trim(),nick:(d.nick||d.name).trim(),sex:d.sex,prio:d.prio,goals:g,remind:{days:d.days,time:d.time||"19:00"},tz:(()=>{try{return Intl.DateTimeFormat().resolvedOptions().timeZone}catch(e){}})()||"Asia/Almaty",onboarded:new Date().toISOString()};
   LS.set("zal_name",S.prof.name);saveProfile();
   if(bw&&bw>=30&&bw<=250&&!(S.body.length&&S.body[S.body.length-1].date===today()&&S.body[S.body.length-1].kg===bw))saveBody(today(),isLb()?bw:Math.round(bw*10)/10);
   if(d.tpl&&d.tpl!=="keep")applyTemplate(d.tpl);
@@ -1832,11 +1847,11 @@ function figFor(st,sex,cls){if(!HERO_READY)return "";const n=Math.max(1,Math.min
 function heroRow(st,sex){const cur=Math.min(HERO_MAX,st.level.n);
   return `<div class="herorow" aria-label="Все стадии героя">${LEVELS.map(([f,nm],i)=>`<div class="hs${i+1<=cur?"":" lock"}${i+1===cur?" cur":""}">${i+1<=cur?`<img src="${heroSrc(i+1,sex)}" alt="" loading="lazy" decoding="async">`:`<i class="q" aria-label="Откроется на уровне ${i+1}">?</i>`}<b>${i+1}</b><span>${esc(nm)}</span></div>`).join("")}</div>`}
 function levelBar(st){const L=st.level,pct=Math.max(0,Math.min(100,(st.points-L.from)/(L.to-L.from)*100));return `<div class="bar"><i style="width:${pct}%;background:var(--plate-b)"></i></div>`}
-function trackRow(t,st){
+function trackRow(t,st,other){
   let got=-1;t.steps.forEach((x,i)=>{if(st.medals[t.id+":"+i])got=i});
   const SS=stp(t,st.sex),v=st.tv[t.id]||0,nx=got+1<SS.length?SS[got+1]:null;
   const pct=nx==null?100:Math.max(0,Math.min(100,v/nx*100));
-  const sub=nx==null?"Все ступени пройдены":t.id==="goal"?"Поставь цель и дойди до неё":`${fmtInt(v)} из ${fmtInt(nx)} ${t.d}`;
+  const sub=nx==null?"Все ступени пройдены":t.id==="goal"?(!other&&(goals().weight||goals().record)?"Цель поставлена, осталось дойти":"Поставь цель и дойди до неё"):`${fmtInt(v)} из ${fmtInt(nx)} ${t.d}`;
   return `<div class="trk${got<0?" lock":""}">${badgeHtml(t,Math.max(got,0),got>=0,"",st.sex)}
     <div class="grow"><div class="row between"><span class="tn">${esc(t.n)}</span><span class="tc">${got+1} из ${t.steps.length}</span></div>
     <div class="bar"><i style="width:${pct}%;background:var(--plate-c)"></i></div><div class="ts">${esc(sub)}</div></div></div>`}
@@ -1850,7 +1865,7 @@ function awardsSection(st,other,sex){
     <div class="kv"><div><b>${st.streak}</b><span>стрик, нед.</span></div><div><b>${st.bestStreak}</b><span>лучший стрик</span></div><div><b>${st.prs}</b><span>рекордов</span></div></div>
     <div class="kv"><div><b>${st.si||"—"}</b><span>индекс силы</span></div><div><b>${st.si&&st.si30?(st.si-st.si30>=0?"+":"")+(st.si-st.si30):"—"}</b><span>за 30 дней</span></div><div><b>${st.freezes} из ${FREEZE_MAX}</b><span>заморозки</span></div></div>
     <div class="muted" style="font-size:13px">Неделя засчитывается, когда сделано ${st.per} ${st.per===1?"тренировка":st.per<5?"тренировки":"тренировок"}${other?"":" (цель в «Цели» ниже)"}. На этой неделе: ${st.thisWeek} из ${st.per}.</div>
-    <div class="tracks">${TRACKS.map(t=>trackRow(t,st)).join("")}</div>
+    <div class="tracks">${TRACKS.map(t=>trackRow(t,st,other)).join("")}</div>
     <details class="pts"><summary>За что очки, индекс силы, заморозки</summary><div class="exlog" style="margin-top:8px">
       <div class="r"><span>Тренировка или групповое занятие</span><span>${PTS.workout}</span></div>
       <div class="r"><span>Новый рекорд в упражнении (на 10% больше прошлого)</span><span>${PTS.pr}</span></div>
@@ -1859,7 +1874,7 @@ function awardsSection(st,other,sex){
       <div class="r"><span>Уровни</span><span>500 · 1 500 · 3 500 · 7 000, дальше каждые +4 000</span></div></div>
       <div class="muted" style="font-size:13px;margin-top:8px"><b>Индекс силы</b>: сумма лучших расчётных максимумов на 1 раз в приседе, жиме лёжа и становой, как сумма в троеборье. Растёт вместе с рабочими весами.<br><b>Заморозка стрика</b>: даётся за каждые 4 засчитанные недели подряд, копится до 2. Если неделя не засчитана (болезнь, поездка), заморозка тратится сама и стрик не обнуляется.</div></details>
   </div>
-  ${recs.length?`<div class="card stack"><h2>Личные рекорды</h2><div class="exlog">${recs.map(([x,b])=>`<div class="r"><span>${esc(EXMAP[x]?EXMAP[x].n:(b.n||exName(x)))}</span><span>${fmtKg(b.w)}×${b.r} · ${fdate(b.date)}</span></div>`).join("")}</div><div class="muted" style="font-size:13px">Лучший подход по расчётному максимуму на 1 раз. Первый результат рекордом не считается, рекорд — когда побил прошлый лучший.</div></div>`:""}`;
+  ${recs.length?`<div class="card stack"><h2>Личные рекорды</h2><div class="exlog">${recs.map(([x,b])=>`<div class="r"><span>${esc(EXMAP[x]?EXMAP[x].n:(b.n||exName(x)))}</span><span class="nw">${fmtW(b.w)}×${b.r} · ${fdate(b.date)}</span></div>`).join("")}</div><div class="muted" style="font-size:13px">Лучший подход по расчётному максимуму на 1 раз. Первый результат рекордом не считается, рекорд — когда побил прошлый лучший.</div></div>`:""}`;
 }
 
 /* ---------- семья (этап 5 ТЗ «Зал») ----------
@@ -1932,10 +1947,10 @@ function challengeCard(ms){
 function feedItem(m,w,st){
   const prs=(st.prByW[w.id]||[]);
   const what=isGroup(w)?`${esc(w.kind||"групповое занятие")}, ${w.min||0} мин`:`тренировку «${esc(wTitle(w))}»`;
-  const sub=isGroup(w)?"групповое занятие":[w.finishedAt?fdur(new Date(w.finishedAt)-new Date(w.startedAt)):"",fmtInt(toU(tonnage(w)))+" "+UN()].filter(Boolean).join(" · ");
+  const sub=isGroup(w)?"групповое занятие":[w.finishedAt?wDur(w):"",fmtInt(toU(tonnage(w)))+" "+UN()].filter(Boolean).join(" · ");
   return `<button class="item feed" data-act="fam-w" data-uid="${esc(m.uid)}" data-id="${esc(w.id)}">${famAvatar(m)}
     <span class="grow"><span class="ft"><b>${esc(m.name)}</b> ${did(m)} ${what}</span><span class="s">${relDay(w.startedAt)} · ${sub}</span>
-    ${prs.length?`<span class="prs">${prs.slice(0,2).map(x=>`<span class="pr">рекорд · ${esc(EXMAP[x.x]?EXMAP[x.x].n:x.n)} ${x.w>0?fmtKg(x.w)+"×"+x.r:x.r+" повт."}</span>`).join("")}${prs.length>2?`<span class="pr">+${prs.length-2}</span>`:""}</span>`:""}</span></button>`;
+    ${prs.length?`<span class="prs">${prs.slice(0,2).map(x=>`<span class="pr">рекорд · ${esc(EXMAP[x.x]?EXMAP[x.x].n:x.n)} ${x.w>0?fmtW(x.w)+"×"+x.r:x.r+" повт."}</span>`).join("")}${prs.length>2?`<span class="pr">+${prs.length-2}</span>`:""}</span>`:""}</span></button>`;
 }
 function vFamily(){
   if(F.member)return vMember(F.member);
@@ -1974,7 +1989,7 @@ function showFamW(id,wid){
   const m=famById(id),w=m&&m.workouts.find(x=>x.id===wid);if(!w)return;
   if(m.me){showHist(wid);return}
   sheet(`<div class="row">${famAvatar(m)}<div><div class="eyebrow">${esc(m.name)} · ${fdateL(w.startedAt)}</div><h1 style="font-size:20px">${esc(isGroup(w)?"Групповое: "+wTitle(w):wTitle(w))}</h1></div></div>
-  ${isGroup(w)?`<div class="kv"><div><b>${w.min||0}</b><span>минут</span></div><div><b>${esc(w.kind||"—")}</b><span>вид</span></div><div><b>+1</b><span>в челлендж</span></div></div>`:`<div class="kv"><div><b>${w.finishedAt?fdur(new Date(w.finishedAt)-new Date(w.startedAt)):"—"}</b><span>время</span></div><div><b>${w.exercises.reduce((a,e)=>a+e.sets.filter(s=>s.done).length,0)}</b><span>подходов</span></div><div><b>${fmtInt(toU(tonnage(w)))}</b><span>тоннаж, ${UN()}</span></div></div>
+  ${isGroup(w)?`<div class="kv"><div><b>${w.min||0}</b><span>минут</span></div><div><b>${esc(w.kind||"—")}</b><span>вид</span></div><div><b>+1</b><span>в челлендж</span></div></div>`:`<div class="kv"><div><b>${w.finishedAt?wDur(w):"—"}</b><span>время</span></div><div><b>${w.exercises.reduce((a,e)=>a+e.sets.filter(s=>s.done).length,0)}</b><span>подходов</span></div><div><b>${fmtInt(toU(tonnage(w)))}</b><span>тоннаж, ${UN()}</span></div></div>
   <div class="exlog">${exLog(w)}</div>`}
   <button class="btn ghost full" data-act="close-sheet-btn">Закрыть</button>`);
 }
@@ -2071,7 +2086,7 @@ function showStoryImg(){
 function showHist(id,confirm=false){
   const w=S.workouts.find(x=>x.id===id);if(!w)return;
   sheet(`<div class="row">${wPlate(w)}<div><div class="eyebrow">${fdateL(w.startedAt)}</div><h1 style="font-size:20px">${esc(isGroup(w)?"Групповое: "+wTitle(w):wTitle(w))}</h1></div></div>
-  ${isGroup(w)?`<div class="kv"><div><b>${w.min||0}</b><span>минут</span></div><div><b>${esc(w.kind||"—")}</b><span>вид</span></div><div><b>+1</b><span>в неделю</span></div></div>`:`<div class="kv"><div><b>${w.finishedAt?fdur(new Date(w.finishedAt)-new Date(w.startedAt)):"—"}</b><span>время</span></div><div><b>${w.exercises.reduce((a,e)=>a+e.sets.filter(s=>s.done).length,0)}</b><span>подходов</span></div><div><b>${fmtInt(toU(tonnage(w)))}</b><span>тоннаж, ${UN()}</span></div></div>
+  ${isGroup(w)?`<div class="kv"><div><b>${w.min||0}</b><span>минут</span></div><div><b>${esc(w.kind||"—")}</b><span>вид</span></div><div><b>+1</b><span>в неделю</span></div></div>`:`<div class="kv"><div><b>${w.finishedAt?wDur(w):"—"}</b><span>время</span></div><div><b>${w.exercises.reduce((a,e)=>a+e.sets.filter(s=>s.done).length,0)}</b><span>подходов</span></div><div><b>${fmtInt(toU(tonnage(w)))}</b><span>тоннаж, ${UN()}</span></div></div>
   <div class="exlog">${exLog(w)}</div>`}
   ${confirm?`<div class="card" style="box-shadow:none;background:var(--surface-2)"><div style="font-weight:600;margin-bottom:10px">Удалить эту тренировку навсегда?</div><div class="row"><button class="btn danger sm" data-act="hist-del-yes" data-id="${esc(w.id)}">Да, удалить</button><button class="btn ghost sm" data-act="hist" data-id="${esc(w.id)}">Отмена</button></div></div>`
   :`<div class="row"><button class="btn ghost full" data-act="close-sheet-btn">Закрыть</button><button class="btn danger" data-act="hist-del" data-id="${esc(w.id)}">Удалить</button></div>`}`);
@@ -2088,6 +2103,10 @@ function showPreview(k){
 }
 function showFinishAsk(){
   const a=S.active;const left=a.exercises.reduce((n,e)=>n+e.sets.filter(s=>!s.done).length,0);
+  if(!a.exercises.some(e=>e.sets.some(s=>s.done))){
+    sheet(`<h1 style="font-size:20px">Нет ни одного отмеченного подхода</h1>
+    <div class="muted">Пустая тренировка не сохраняется. Нажимай галочку справа после каждого подхода: по галочкам приложение считает веса, рекорды и очки.</div>
+    <button class="btn primary full" data-act="close-sheet-btn">Продолжить тренировку</button><button class="btn danger full" data-act="discard">Отменить тренировку</button>`);return}
   sheet(`<h1 style="font-size:20px">Завершить тренировку?</h1>
   <div class="muted">${left?`Не отмечено подходов: ${left}. В историю попадут только отмеченные.`:"Все подходы отмечены. Отличная работа."}</div>
   <button class="btn primary full" data-act="finish">Завершить и сохранить</button>
