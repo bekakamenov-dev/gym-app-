@@ -1,9 +1,9 @@
 // Кэш для работы без интернета в зале. При изменении файлов увеличь номер версии.
-const CACHE = "zal-v25";
+const CACHE = "zal-v26";
 const FILES = ["./", "index.html", "manifest.webmanifest", "icon-180.png", "icon-192.png", "icon-512.png", "supabase.js",
   "badges/arm.webp", "badges/bolt.webp", "badges/compass.webp", "badges/crown.webp", "badges/cup1.webp", "badges/cup2.webp", "badges/cup3.webp", "badges/dumb.webp", "badges/eleph.webp", "badges/fire.webp", "badges/fire2.webp", "badges/goal.webp", "badges/hands.webp", "badges/home.webp", "badges/snow.webp"];
 self.addEventListener("install", e => {
-  e.waitUntil(caches.open(CACHE).then(c => Promise.all(FILES.map(f => fetch(new Request(f, { cache: "reload" })).then(r => c.put(f, r))))));
+  e.waitUntil(caches.open(CACHE).then(c => Promise.all(FILES.map(f => fetch(new Request(f, { cache: "reload" })).then(r => { if (!r.ok) throw new Error(f + " " + r.status); return c.put(f, r); })))));
   self.skipWaiting();
 });
 self.addEventListener("activate", e => {
@@ -11,13 +11,20 @@ self.addEventListener("activate", e => {
   self.clients.claim();
 });
 self.addEventListener("fetch", e => {
-  if (e.request.method !== "GET") return;
-  // Сначала сеть без браузерного кэша (чтобы обновления приходили сразу), без сети: из кэша
-  e.respondWith(
-    fetch(e.request, { cache: "no-store" })
-      .then(r => { const copy = r.clone(); if (r.ok && new URL(e.request.url).origin === location.origin) caches.open(CACHE).then(c => c.put(e.request, copy)); return r; })
-      .catch(() => caches.match(e.request))
-  );
+  // Облако, видео и шрифты идут мимо: здесь только файлы самого приложения
+  if (e.request.method !== "GET" || new URL(e.request.url).origin !== location.origin) return;
+  // Сначала сеть без браузерного кэша (чтобы обновления приходили сразу). Если сети нет или она
+  // не ответила за 3 секунды (картинки и скрипты за 1) (подвал, слабый сигнал в зале), отдаём из кэша, ответ сети сохраняем на следующий раз.
+  const net = fetch(e.request, { cache: "no-store" }).then(r => {
+    if (r.ok) { const copy = r.clone(); caches.open(CACHE).then(c => c.put(e.request, copy)); }
+    return r;
+  });
+  const slow = new Promise(res => setTimeout(res, e.request.mode === "navigate" ? 3000 : 1000));
+  e.respondWith((async () => {
+    const first = await Promise.race([net.catch(() => null), slow]);
+    if (first) return first;
+    return (await caches.match(e.request)) || (e.request.mode === "navigate" && (await caches.match("index.html"))) || net;
+  })());
 });
 // Пуши (этап 6): сервер присылает {title, body, tag, url}
 self.addEventListener("push", e => {
